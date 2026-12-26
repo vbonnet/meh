@@ -454,8 +454,8 @@ fn around_the_word(line: &str) -> String {
         .char_indices()
         .nth(skipped)
         .map_or(word, |(at, _)| at);
-    let start = match before[start..].find(char::is_whitespace) {
-        Some(space) if skipped > 0 => start + space + 1,
+    let start = match before[start..].split_once(char::is_whitespace) {
+        Some((_, after)) if skipped > 0 => word - after.len(),
         _ => start,
     };
     let rest = &line[start..];

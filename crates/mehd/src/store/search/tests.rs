@@ -417,6 +417,17 @@ fn the_line_starts_near_the_word_and_says_where_it_is() {
 }
 
 #[test]
+fn the_line_can_start_after_any_space() {
+    let long = "x".repeat(BEFORE_THE_WORD);
+    for space in [' ', '\u{a0}', '\u{202f}', '\u{3000}'] {
+        let mut bench = Bench::new();
+        let thread = bench.thread(1);
+        bench.log(thread, says(&format!("{long}{space}the token")));
+        assert_eq!(bench.lines("token"), ["…the token"], "{space:?}");
+    }
+}
+
+#[test]
 fn a_line_comes_without_its_bullet() {
     let mut bench = Bench::new();
     let thread = bench.thread(1);
