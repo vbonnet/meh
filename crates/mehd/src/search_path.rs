@@ -2,7 +2,6 @@ pub mod shell;
 
 use meh_proto::id::ThreadId;
 use serde::{Deserialize, Serialize};
-use shell::LIMIT;
 use std::{
     collections::HashMap,
     os::unix::fs::PermissionsExt as _,
@@ -257,7 +256,10 @@ impl SearchPath {
     }
 
     async fn ask_the_shell(&self) -> Answer {
-        let asking = timeout(LIMIT + FOR_THE_ANSWER_TO_ARRIVE, self.run());
+        let asking = timeout(
+            shell::answers_within() + FOR_THE_ANSWER_TO_ARRIVE,
+            self.run(),
+        );
         let answer = asking.await.ok().and_then(Result::ok).flatten();
         answer.unwrap_or_else(|| Answer {
             path: std::env::var(VARIABLE).unwrap_or_default(),

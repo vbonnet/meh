@@ -11,6 +11,9 @@ use std::{
 const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 const TIDIES_UP_WITHIN: Duration = Duration::from_secs(5);
 const IS_GONE_WITHIN: Duration = Duration::from_secs(1);
+pub const SOON_ENDS_WITHIN: Duration = ANSWERS_WITHIN
+    .saturating_add(TIDIES_UP_WITHIN)
+    .saturating_add(IS_GONE_WITHIN);
 const A_MOMENT: Duration = Duration::from_millis(20);
 
 type Ends = [(Signal, Duration); 2];

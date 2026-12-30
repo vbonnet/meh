@@ -1,8 +1,12 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{cell::Cell, fs, os::unix::fs::PermissionsExt, rc::Rc};
 
 const GIVEN: &str = "/usr/bin:/bin";
 const SAYS_ITS_PATH: &str = "#!/bin/sh\nprintf '%s[%s]%s\\n' \"$2\" \"$PATH\" \"$2\"\n";
+
+fn is_given() -> Given {
+    Given::all_stays(GIVEN.to_owned())
+}
 
 struct Person(meh_testing::Scoped<PathBuf>);
 
@@ -25,15 +29,21 @@ impl Person {
         fs::read_to_string(self.0.join(file)).ok()
     }
 
-    fn asks_for(&self, took: impl Fn() -> Duration + 'static, shell: &Path) -> Answer {
+    fn asks_for(
+        &self,
+        took: impl Fn() -> Duration + 'static,
+        given: impl Fn() -> Given + 'static,
+        shell: &Path,
+    ) -> Answer {
+        let start = Instant::now();
         let home = ("HOME".into(), self.0.clone().into());
         let question = Question {
             shell: shell.to_owned(),
             program: self.0.join("me hd"),
             folder: self.0.clone(),
             environment: vec![home, ("SECRET".into(), "given".into())],
-            given: Given::all_stays(GIVEN.to_owned()),
-            took: Box::new(took),
+            given: Box::new(given),
+            now: Box::new(move || start + took()),
         };
         processes::adopt_what_is_orphaned();
         let (answer, left) = question.ask();
@@ -42,7 +52,7 @@ impl Person {
     }
 
     fn asks(&self, shell: &Path) -> Answer {
-        self.asks_for(|| Duration::ZERO, shell)
+        self.asks_for(|| Duration::ZERO, is_given, shell)
     }
 
     fn finds(&self, shell: &Path) -> Vec<String> {
@@ -161,6 +171,29 @@ fn a_slow_startup_file_is_waited_for() {
     }
 }
 
+#[test]
+fn a_shell_gets_all_its_time_whatever_was_asked_before_it() {
+    let almost_all = LIMIT - Duration::from_secs(1);
+    for (shell, file) in each_installed() {
+        let person = Person::new();
+        person.writes(file, "echo > ~/began\nsleep 0.2\nexport PATH=/new:$PATH\n");
+        let began = person.0.join("began");
+        let was_asked = Rc::new(Cell::new(false));
+        let asks = was_asked.clone();
+        let asks_a_program_that_hangs = move || {
+            asks.set(true);
+            is_given()
+        };
+        let took = move || {
+            let programs = [was_asked.get(), began.exists()];
+            almost_all * programs.into_iter().map(u32::from).sum::<u32>()
+        };
+        let answer = person.asks_for(took, asks_a_program_that_hangs, &shell);
+        assert_eq!(answer.problem, None, "{file}");
+        assert!(answer.path.starts_with("/new:"), "{}", answer.path);
+    }
+}
+
 fn runs(pid: &str) -> bool {
     service::is_running(pid.trim())
 }
@@ -176,7 +209,7 @@ fn a_startup_file_that_never_ends_is_stopped_with_all_it_started() {
             true => LIMIT,
             false => Duration::ZERO,
         };
-        let answer = person.writes(file, hangs).asks_for(took, &shell);
+        let answer = person.writes(file, hangs).asks_for(took, is_given, &shell);
         let name = &answer.shell;
         let problem = format!("{name} didn't start within 10 s. Agents may miss programs");
         assert_eq!(answer.problem.as_deref(), Some(&*problem));

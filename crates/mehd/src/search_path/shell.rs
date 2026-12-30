@@ -1,6 +1,6 @@
 use super::{Answer, VARIABLE};
 use crate::{processes, service};
-use meh_daemon_common::{home::home_folder, host_environment};
+use meh_daemon_common::{home::home_folder, host_environment, timed_command};
 use portable_pty::CommandBuilder;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -16,7 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const LIMIT: Duration = Duration::from_secs(10);
+const LIMIT: Duration = Duration::from_secs(10);
+const MOST_PROGRAMS_ASKED_FIRST: u32 = 4;
 pub const ASKING: &str = "MEH_ASKS_FOR_PATH";
 const LOOK: Duration = Duration::from_millis(20);
 const ENDS_WITHIN: Duration = Duration::from_millis(500);
@@ -48,15 +49,13 @@ pub fn may_miss(why: &str) -> String {
 pub fn answer() -> io::Result<()> {
     let _ = rustix::process::setsid();
     processes::adopt_what_is_orphaned();
-    let began = Instant::now();
-    let given = given(std::env::var(VARIABLE).unwrap_or_default());
     let shell = PathBuf::from(CommandBuilder::new_default_prog().get_shell());
     let question = Question {
         program: std::env::current_exe()?,
         folder: home_folder(),
         environment: std::env::vars_os().collect(),
-        took: Box::new(move || began.elapsed()),
-        given,
+        now: Box::new(Instant::now),
+        given: Box::new(|| given(std::env::var(VARIABLE).unwrap_or_default())),
         shell,
     };
     let (answer, left) = question.ask();
@@ -91,17 +90,27 @@ impl Given {
     }
 }
 
+fn asks_programs_first(own: &str) -> bool {
+    own.is_empty() || host_environment::is_wsl()
+}
+
+pub fn answers_within() -> Duration {
+    match asks_programs_first(&std::env::var(VARIABLE).unwrap_or_default()) {
+        true => timed_command::SOON_ENDS_WITHIN * MOST_PROGRAMS_ASKED_FIRST + LIMIT,
+        false => LIMIT,
+    }
+}
+
 fn given(own: String) -> Given {
-    let is_old = own.is_empty();
-    let is_wsl = host_environment::is_wsl();
-    if !is_old && !is_wsl {
+    if !asks_programs_first(&own) {
         return Given::all_stays(own);
     }
     let systemds = service::path_from_systemd();
-    if !is_old && systemds.as_ref() != Some(&own) {
+    if !own.is_empty() && systemds.as_ref() != Some(&own) {
         return Given::all_stays(own);
     }
     let systemds = systemds.unwrap_or_else(|| service::PATH_WITHOUT_A_SHELL.to_owned());
+    let is_wsl = host_environment::is_wsl();
     match is_wsl.then(host_environment::wsl_session_path).flatten() {
         Some(session) => Given {
             path: with_what_it_lacks(&session, &systemds),
@@ -116,8 +125,8 @@ struct Question {
     program: PathBuf,
     folder: PathBuf,
     environment: Vec<(OsString, OsString)>,
-    given: Given,
-    took: Box<dyn Fn() -> Duration>,
+    given: Box<dyn Fn() -> Given>,
+    now: Box<dyn Fn() -> Instant>,
 }
 
 struct Left {
@@ -129,19 +138,20 @@ impl Question {
     fn ask(self) -> (Answer, Option<Left>) {
         let name = self.shell.file_name().unwrap_or_default();
         let name = name.to_string_lossy().into_owned();
+        let given = (self.given)();
         if ["nologin", "false"].contains(&&*name) {
             let answer = Answer {
-                path: self.given.path,
+                path: given.path,
                 ..Answer::default()
             };
             return (answer, None);
         }
-        let (said, left) = self.listen(&name);
+        let (said, left) = self.listen(&name, &given);
         let problem = said.as_ref().err().map(|silence| silence.about(&name));
         let answer = Answer {
             path: match said {
-                Ok(path) => with_what_it_lacks(&path, &self.given.stays),
-                Err(_) => self.given.path,
+                Ok(path) => with_what_it_lacks(&path, &given.stays),
+                Err(_) => given.path,
             },
             shell: name,
             problem,
@@ -150,7 +160,7 @@ impl Question {
         (answer, left)
     }
 
-    fn listen(&self, name: &str) -> (Result<String, Silence>, Option<Left>) {
+    fn listen(&self, name: &str, given: &Given) -> (Result<String, Silence>, Option<Left>) {
         let [word, mark] = [(); 2].map(|()| format!("{:032x}", rand::random::<u128>()));
         let line = format!("{} path {word}", quoted(name, &self.program));
         let mut command = Command::new(&self.shell);
@@ -166,10 +176,11 @@ impl Question {
         if self.folder.is_dir() {
             command.current_dir(&self.folder);
         }
+        let began = (self.now)();
         let shell = command
             .env_clear()
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
-            .env(VARIABLE, &self.given.path)
+            .env(VARIABLE, &given.path)
             .env("TERM", "xterm-256color")
             .env(ASKING, &mark)
             .stdin(Stdio::null())
@@ -196,7 +207,7 @@ impl Question {
             } else if has_ended {
                 break Err(Silence::Ended);
             }
-            if (self.took)() >= LIMIT {
+            if (self.now)().duration_since(began) >= LIMIT {
                 break Err(Silence::TookTooLong);
             }
         };
