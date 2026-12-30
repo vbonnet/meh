@@ -216,23 +216,28 @@ pub fn start(program: &Path, home: &Home) -> io::Result<Started> {
             let domain = launchd_domain();
             let file = file(manager).unwrap_or_default();
             unload(&domain)?;
+            let unmanaged = running(home);
             let service = format!("{domain}/{LABEL}");
             let _ = run(Command::new("launchctl").args(["enable", &service]));
             run(Command::new("launchctl")
                 .arg("bootstrap")
                 .arg(domain)
                 .arg(file))?;
+            stop_unmanaged(unmanaged)?;
             Ok(Started::Service)
         }
         Manager::Systemd => {
             let systemctl = |args: &[&str]| run(users_systemctl().args(args));
             systemctl(&["daemon-reload"])?;
             systemctl(&["enable", "mehd.service"])?;
+            let unmanaged = running(home).filter(|pid| Some(*pid) != pid_of_the_service());
             systemctl(&["restart", "mehd.service"])?;
-            if ok(Command::new("loginctl").arg("enable-linger")) || lingers() {
-                return Ok(Started::Service);
-            }
-            Ok(Started::UntilLogout { command: TO_LINGER })
+            let lingers = ok(Command::new("loginctl").arg("enable-linger")) || lingers();
+            stop_unmanaged(unmanaged)?;
+            Ok(match lingers {
+                true => Started::Service,
+                false => Started::UntilLogout { command: TO_LINGER },
+            })
         }
         Manager::None => {
             stop_loose(home);
@@ -406,30 +411,59 @@ pub fn is_running(pid: &str) -> bool {
     state.is_ok_and(|state| !state.is_empty() && !state.starts_with('Z'))
 }
 
+fn answers(home: &Home) -> bool {
+    UnixStream::connect(home.0.join("run/mehd.sock")).is_ok()
+}
+
+fn running(home: &Home) -> Option<u32> {
+    let pid = fs::read_to_string(home.0.join("run/mehd.pid")).ok()?;
+    pid.trim().parse().ok().filter(|_| answers(home))
+}
+
+fn pid_of_the_service() -> Option<u32> {
+    let mut asks = users_systemctl();
+    asks.args(["show", "--property=MainPID", "--value", "mehd.service"]);
+    said(&mut asks).trim().parse().ok()
+}
+
+fn stop_unmanaged(pid: Option<u32>) -> io::Result<()> {
+    let Some(pid) = pid else {
+        return Ok(());
+    };
+    let patience = Duration::from_secs(SECONDS_TO_STOP);
+    match stop(pid, patience, || !is_running(&pid.to_string())) {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("another one runs outside its service, and process {pid} doesn't stop"),
+        )),
+    }
+}
+
 fn stop_loose(home: &Home) {
     stop_within(Duration::from_secs(SECONDS_TO_STOP), home);
 }
 
 fn stop_within(patience: Duration, home: &Home) {
-    let Ok(pid) = fs::read_to_string(home.0.join("run/mehd.pid")) else {
-        return;
-    };
-    let pid = pid.trim();
-    let socket = home.0.join("run/mehd.sock");
-    let answers = || UnixStream::connect(&socket).is_ok();
-    if !answers() || pid.parse::<u32>().is_err() {
-        return;
+    if let Some(pid) = running(home) {
+        let is_gone = || !answers(home) && !is_running(&pid.to_string());
+        stop(pid, patience, is_gone);
     }
-    for signal in ["-TERM", "-KILL"] {
-        let _ = run(Command::new("kill").args([signal, pid]));
+}
+
+fn stop(pid: u32, patience: Duration, is_gone: impl Fn() -> bool) -> bool {
+    let pid = pid.to_string();
+    ["-TERM", "-KILL"].into_iter().any(|signal| {
+        let _ = run(Command::new("kill").args([signal, &pid]));
         let asked = Instant::now();
         while asked.elapsed() < patience {
-            if !answers() && !is_running(pid) {
-                return;
+            if is_gone() {
+                return true;
             }
             thread::sleep(Duration::from_millis(100));
         }
-    }
+        false
+    })
 }
 
 #[cfg(test)]

@@ -145,19 +145,72 @@ fn doctor_doesnt_say_to_start_a_device_that_isnt_set_up() {
     assert!(!said.contains("start by itself"), "{said}");
 }
 
+const RUNS_THE_SERVICE: &str = r#"
+its="${0%/*}/../service"
+runs() { ps -o stat= -p "$1" | grep -q '^[^Z]'; }
+case "$*" in
+'--user show --property=MainPID --value mehd.service') cat "$its.pid" 2> /dev/null || echo 0 ;;
+'--user restart mehd.service')
+    answers=$(cat "$MEH_HOME/run/mehd.pid")
+    runs "$answers" && echo "$answers" >> "$its.found"
+    if own=$(cat "$its.pid" 2> /dev/null); then
+        kill "$own"
+        while runs "$own"; do sleep 0.1; done
+    fi
+    (
+        for start in 1 2 3 4 5 6 7 8 9 10; do
+            mehd &
+            echo $! > "$its.pid"
+            wait $! && break
+        done
+    ) > /dev/null 2>&1 &
+    ;;
+esac
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mehd_outside_its_service_makes_way_once_the_service_starts() {
+    let mut place = Place::with_a_gateway().await;
+    pretend(&place, "systemctl", RUNS_THE_SERVICE);
+    let folder = place.folder.to_path_buf();
+    let read = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap_or_default();
+    let runs = || read("home/.meh/run/mehd.pid");
+    let restarts = || {
+        let said = place.run("meh restart");
+        (said.code, runs(), read("service.pid").trim().to_owned())
+    };
+    let loose = runs();
+    let [first, second] = [restarts(), restarts()];
+    place.done("meh stop");
+    place.stop();
+
+    assert_ne!(first.1, loose);
+    assert_eq!(first, (0, first.2.clone(), first.2.clone()));
+    assert_ne!(second.1, first.1);
+    assert_eq!(second, (0, second.2.clone(), second.2.clone()));
+    let found = format!("{loose}\n{}\n", first.1);
+    assert_eq!(
+        read("service.found"),
+        found,
+        "none is stopped before it's asked"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_service_keeps_the_variables_it_was_given_and_takes_none_from_a_shell() {
-    let place = Place::with_a_gateway().await;
-    pretend(&place, "systemctl", "exit 0");
+    let mut place = Place::with_a_gateway().await;
+    pretend(&place, "systemctl", RUNS_THE_SERVICE);
     let given = unit(&place).with_file_name("mehd.service.d/override.conf");
     let says = "[Service]\nEnvironment=MEH_LOG=debug\n";
     std::fs::create_dir_all(given.parent().unwrap()).unwrap();
     std::fs::write(&given, says).unwrap();
     let shell = [("MEH_LOG", "trace"), ("MEH_RELEASES", "https://mirror")];
     let restarted = place.run_with("meh restart", &shell);
+    let unit = std::fs::read_to_string(unit(&place)).unwrap();
+    place.done("meh stop");
+    place.stop();
     assert_eq!(restarted.code, 0, "{}", restarted.problem);
     assert_eq!(std::fs::read_to_string(given).unwrap(), says);
-    let unit = std::fs::read_to_string(unit(&place)).unwrap();
     assert!(unit.contains("MEH_HOME="), "{unit}");
     assert!(
         !unit.contains("MEH_LOG") && !unit.contains("MEH_RELEASES"),
