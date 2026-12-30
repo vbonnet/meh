@@ -1,5 +1,5 @@
 use crate::{
-    formatting::{self, ago, capital, clock, when},
+    formatting::{self, ago, at_or_on, capital, clock, when},
     harness,
 };
 use meh_link::api::{
@@ -85,14 +85,6 @@ fn window(its: &Meter, now: u64) -> Window {
         (true, false) => format!("{resets}. Read {read}"),
     };
     Window { name, left, resets }
-}
-
-fn at_or_on(at: u64, now: u64) -> String {
-    if formatting::same_day(at, now) {
-        format!("at {}", clock(at))
-    } else {
-        when(at, now)
-    }
 }
 
 fn pace(its: &Meter, past: &[Reading], now: u64) -> Option<String> {

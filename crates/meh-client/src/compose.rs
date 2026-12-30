@@ -583,6 +583,10 @@ pub fn can_set_a_goal(index: &Index, listed: &Listed) -> bool {
     is_possible && summary.goal.is_none() && summary.archived.is_none()
 }
 
+pub fn send_at(until: u64, now: u64) -> String {
+    format!("Send {}", formatting::at_or_on(until, now))
+}
+
 pub fn prompt(index: &Index, listed: &Listed) -> String {
     let (summary, status) = (&listed.summary, &listed.status);
     if let Some(until) = status.your_message_goes_out_ms {
@@ -988,6 +992,15 @@ mod tests {
         assert_eq!(start.profile, Some(summary.profile));
         assert_eq!(start.model.as_ref(), Some(&summary.choice));
         assert_eq!(start.on, Some(Where::Computer { id: worker }));
+    }
+
+    #[test]
+    fn a_send_button_says_when_a_waiting_message_goes_out() {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let clock = formatting::clock(NOW);
+        assert_eq!(send_at(NOW, NOW), format!("Send at {clock}"));
+        let tomorrow = format!("Send tomorrow at {clock}");
+        assert_eq!(send_at(NOW + DAY, NOW), tomorrow);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use meh_client::{
     compose,
     drafts::Of,
     empty_states::{Moment, say},
-    formatting, limits,
+    limits,
 };
 use meh_link::api::profiles::Room;
 use meh_proto::id::ThreadId;
@@ -151,9 +151,7 @@ impl Shell {
         };
         let send_tone = if looks_off { look.faint } else { look.ink };
         let send_shows = match send_at {
-            Some(until) => div()
-                .child(format!("Send at {}", formatting::when(until, now)))
-                .into_any_element(),
+            Some(until) => div().child(compose::send_at(until, now)).into_any_element(),
             None => ui::icon("arrow-up")
                 .text_color(send_tone)
                 .into_any_element(),

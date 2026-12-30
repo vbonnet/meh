@@ -5,7 +5,7 @@ use meh_link::{
     shared::{Profile, State},
 };
 pub use meh_proto::formatting::{
-    ago, all, capital, clock, count, grouped, local, some, tokens, when,
+    ago, all, at_or_on, capital, clock, count, grouped, local, some, tokens, when,
 };
 use meh_proto::{
     event::ModelChoice,

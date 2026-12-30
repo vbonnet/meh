@@ -44,15 +44,26 @@ fn format_clock(at: &ZonedDateTime, is_24_hour: bool) -> String {
     at.strftime(written).to_string()
 }
 
+fn days_until(ms: u64, now: u64) -> i32 {
+    (local(ms).date() - local(now).date()).get_days()
+}
+
 pub fn when(ms: u64, now: u64) -> String {
-    let (at, today) = (local(ms), local(now));
-    let days = (at.date() - today.date()).get_days();
-    match days {
+    match days_until(ms, now) {
         0 => clock(ms),
         1 => format!("tomorrow at {}", clock(ms)),
         -1 => format!("yesterday at {}", clock(ms)),
-        -6..=6 => format!("{} at {}", at.strftime("%A"), clock(ms)),
-        _ => at.strftime("%-d %B").to_string(),
+        -6..=6 => format!("{} at {}", local(ms).strftime("%A"), clock(ms)),
+        _ => local(ms).strftime("%-d %B").to_string(),
+    }
+}
+
+pub fn at_or_on(ms: u64, now: u64) -> String {
+    let when = when(ms, now);
+    match days_until(ms, now) {
+        0 => format!("at {when}"),
+        -6..=6 => when,
+        _ => format!("on {when}"),
     }
 }
 
@@ -153,15 +164,14 @@ mod tests {
 
     const DAY: u64 = 24 * 60 * 60_000;
 
+    fn noon() -> u64 {
+        let day = local(1_797_307_202_000).with().hour(12).minute(0);
+        day.build().unwrap().timestamp().as_millisecond() as u64
+    }
+
     #[test]
     fn a_day_this_week_has_its_name_before_and_after() {
-        let noon = local(1_797_307_202_000)
-            .with()
-            .hour(12)
-            .minute(0)
-            .build()
-            .unwrap();
-        let now = noon.timestamp().as_millisecond() as u64;
+        let now = noon();
         for days in 2..=6 {
             for at in [now - days * DAY, now + days * DAY] {
                 let expected = format!("{} at {}", local(at).strftime("%A"), clock(at));
@@ -174,6 +184,22 @@ mod tests {
         for at in [now - 7 * DAY, now + 7 * DAY] {
             assert_eq!(when(at, now), local(at).strftime("%-d %B").to_string());
         }
+    }
+
+    #[test]
+    fn a_time_in_a_sentence_has_one_at_or_on() {
+        let now = noon();
+        let date = local(now + 7 * DAY).strftime("%-d %B").to_string();
+        let weekday = local(now + 3 * DAY).strftime("%A").to_string();
+        let said = [0, DAY, 3 * DAY, 7 * DAY].map(|later| at_or_on(now + later, now));
+        let expected = [
+            "at 12:00".to_owned(),
+            "tomorrow at 12:00".to_owned(),
+            format!("{weekday} at 12:00"),
+            format!("on {date}"),
+        ];
+        assert_eq!(said, expected);
+        assert_eq!(at_or_on(now - DAY, now), "yesterday at 12:00");
     }
 
     #[test]
