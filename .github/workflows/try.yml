@@ -1,0 +1,138 @@
+# Tries a fix on GitHub's own Macs, and builds the Android app. Only for try/ branches of a fork, never in a pull request.
+# This commit goes on top of the fix. Each job takes it off again first, so it tests the fix alone.
+#   try/mac/<name>      only the Mac tests
+#   try/android/<name>  only the Android build
+#   try/<name>          both
+name: Try
+
+on:
+  push:
+    branches: ['try/**']
+
+permissions:
+  contents: read
+
+# A new push to the same branch stops the run before it.
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    if: github.repository != 'dcramer/meh' && !startsWith(github.ref_name, 'try/android/')
+    # An Intel Mac, because GitHub gave up on two of two jobs for macos-26 (Apple's chip) on Dec 30, 2026, for lack of Macs.
+    # GitHub says it drops the Intel ones in 2027. Then this becomes macos-26 or whatever is newest.
+    runs-on: macos-26-intel
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [checks, tests 1 of 2, tests 2 of 2]
+    env:
+      TRY_SHARE: ${{ matrix.what == 'tests 1 of 2' && '1/2' || '2/2' }}
+      NEXTEST_USER_CONFIG_FILE: ${{ github.workspace }}/.config/nextest-user.toml
+      # As scripts/release-check.sh does: smaller builds.
+      CARGO_PROFILE_DEV_DEBUG: none
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Take this commit off again
+        run: |
+          cp .github/try/parts.mjs "$RUNNER_TEMP/parts.mjs"
+          git checkout --quiet --detach HEAD~1
+          git log -1 --format='testing %h %s'
+          sw_vers; sysctl -n hw.ncpu hw.memsize; df -h /
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      # Not mise: on an Intel Mac it compiles two of meh's tools first, which these tests don't need.
+      - name: Get what runs the tests, checked against mise.lock
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          lock() { sed -n "/^\\[tools.cargo-nextest.\"platforms.macos-$(uname -m | sed 's/x86_64/x64/')\"\\]/,/^url /p" mise.lock | sed -n "s/^$1 = \"\\(.*\\)\"/\\1/p"; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nextest.tar.gz" "$(lock url)"
+          echo "$(lock checksum | sed 's/^sha256://')  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          command -v rustup cmake 'Google Chrome' || true
+          rustup toolchain install --no-self-update
+          scripts/packages.sh
+      # Every part of mise test, each as a step, so a run that's going on shows where it is.
+      - name: Format, code rules, pages, scripts and licenses
+        if: "!cancelled() && matrix.what == 'checks'"
+        timeout-minutes: 45
+        run: node "$RUNNER_TEMP/parts.mjs" "$RUNNER_TEMP/results" quick
+      - name: Clippy
+        if: "!cancelled() && matrix.what == 'checks'"
+        timeout-minutes: 90
+        run: node "$RUNNER_TEMP/parts.mjs" "$RUNNER_TEMP/results" clippy
+      - name: The extensions' tests
+        if: "!cancelled() && matrix.what == 'checks'"
+        timeout-minutes: 30
+        run: node "$RUNNER_TEMP/parts.mjs" "$RUNNER_TEMP/results" extensions
+      - name: The conversation in Chrome
+        if: "!cancelled() && matrix.what == 'checks'"
+        timeout-minutes: 30
+        run: node "$RUNNER_TEMP/parts.mjs" "$RUNNER_TEMP/results" chrome
+      - name: Build the Rust tests
+        if: "!cancelled() && matrix.what != 'checks'"
+        timeout-minutes: 120
+        run: node "$RUNNER_TEMP/parts.mjs" "$RUNNER_TEMP/results" build
+      - name: Rust tests
+        if: "!cancelled() && matrix.what != 'checks'"
+        timeout-minutes: 150
+        run: node "$RUNNER_TEMP/parts.mjs" "$RUNNER_TEMP/results" rust
+      # In the log too, because not every place that runs Claude may download what a run kept.
+      - name: Say what failed
+        if: always()
+        run: |
+          df -h /
+          cd "$RUNNER_TEMP/results"
+          sed -i '' $'s/\x1b\\[[0-9;]*m//g' *.log
+          { echo '```'; cat parts
+            [ ! -f Rust-tests.log ] || grep -E '^ +(FAIL|TIMEOUT|SIG|ABORT|Summary)' Rust-tests.log | sort -u
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          sed -n 's/^FAILED .*results\/\(.*\)$/\1/p' parts | while read -r log; do
+            echo "::group::$log"
+            if [ "$log" = Rust-tests.log ]; then sed -n '/^ *Summary/,$p' "$log" | head -3000; else tail -n 300 "$log"; fi
+            echo "::endgroup::"
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac ${{ matrix.what }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 5
+
+  android:
+    if: github.repository != 'dcramer/meh' && !startsWith(github.ref_name, 'try/mac/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/29.0.14206865
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Take this commit off again
+        run: |
+          git checkout --quiet --detach HEAD~1
+          git log -1 --format='testing %h %s'
+          df -h /
+      - run: scripts/packages.sh web/conversation
+      - name: Build the app
+        run: |
+          export PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          scripts/android.sh build
+      - name: Lint it
+        run: |
+          export PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          scripts/android.sh lint
